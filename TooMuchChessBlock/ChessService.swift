@@ -1,5 +1,19 @@
 import Foundation
 
+// MARK: - HTTPClient
+
+protocol HTTPClient: Sendable {
+    func data(for request: URLRequest) async throws -> (Data, URLResponse)
+}
+
+private struct LiveHTTPClient: HTTPClient {
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await URLSession.shared.data(for: request, delegate: nil)
+    }
+}
+
+// MARK: - Models
+
 struct ArchivesResponse: Decodable {
     let archives: [String]
 }
@@ -50,6 +64,8 @@ struct ChessGame: Decodable, Identifiable {
     }
 }
 
+// MARK: - Service
+
 @MainActor
 @Observable
 class ChessService {
@@ -58,11 +74,17 @@ class ChessService {
     var isLoading = false
     var error: String?
 
-    private let decoder: JSONDecoder = {
+    private let client: any HTTPClient
+
+    private static let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase
         return d
     }()
+
+    init(client: any HTTPClient = LiveHTTPClient()) {
+        self.client = client
+    }
 
     func fetch(username: String) async {
         isLoading = true
@@ -74,8 +96,8 @@ class ChessService {
             var request = URLRequest(url: archivesURL)
             request.setValue("TooMuchChessBlock/1.0", forHTTPHeaderField: "User-Agent")
 
-            let (archivesData, _) = try await URLSession.shared.data(for: request)
-            let archives = try decoder.decode(ArchivesResponse.self, from: archivesData)
+            let (archivesData, _) = try await client.data(for: request)
+            let archives = try Self.decoder.decode(ArchivesResponse.self, from: archivesData)
 
             guard let lastArchiveURL = archives.archives.last.flatMap(URL.init) else {
                 error = "No archives found"
@@ -85,8 +107,8 @@ class ChessService {
             var gamesRequest = URLRequest(url: lastArchiveURL)
             gamesRequest.setValue("TooMuchChessBlock/1.0", forHTTPHeaderField: "User-Agent")
 
-            let (gamesData, _) = try await URLSession.shared.data(for: gamesRequest)
-            let response = try decoder.decode(GamesResponse.self, from: gamesData)
+            let (gamesData, _) = try await client.data(for: gamesRequest)
+            let response = try Self.decoder.decode(GamesResponse.self, from: gamesData)
 
             todayCount = response.games.filter(\.isPlayedToday).count
             games = Array(response.games.suffix(10).reversed())
